@@ -5,16 +5,22 @@ namespace DesktopId;
 
 internal sealed class TrayApplicationContext : ApplicationContext
 {
+    private readonly IVirtualDesktopMonitor _virtualDesktopMonitor;
     private readonly NotifyIcon _notifyIcon;
     private readonly ContextMenuStrip _contextMenu;
     private readonly SynchronizationContext? _uiContext;
     private Icon? _currentIcon;
-    private string _currentText = "1";
+    private VirtualDesktopInfo _currentDesktop;
     private bool _isAboutDialogOpen;
     private bool _disposed;
 
-    public TrayApplicationContext()
+    public TrayApplicationContext(IVirtualDesktopMonitor virtualDesktopMonitor)
     {
+        ArgumentNullException.ThrowIfNull(virtualDesktopMonitor);
+
+        _virtualDesktopMonitor = virtualDesktopMonitor;
+        _currentDesktop = virtualDesktopMonitor.Current;
+
         var aboutMenuItem = new ToolStripMenuItem("About...", image: null, OnAboutClick);
         var exitMenuItem = new ToolStripMenuItem("Exit", image: null, OnExitClick);
 
@@ -24,34 +30,47 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         _notifyIcon = new NotifyIcon
         {
-            Text = "Desktop ID",
+            Text = _currentDesktop.FormatTooltip(),
             ContextMenuStrip = _contextMenu,
             Visible = false
         };
 
         _uiContext = SynchronizationContext.Current;
 
-        UpdateDisplayText(_currentText);
+        ApplyDesktopInfo(_currentDesktop);
         _notifyIcon.Visible = true;
 
         SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+        _virtualDesktopMonitor.DesktopChanged += OnDesktopChanged;
+        _virtualDesktopMonitor.Start();
     }
 
-    public void UpdateDisplayText(string text)
+    public void ApplyDesktopInfo(VirtualDesktopInfo desktop)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(text);
+        ArgumentNullException.ThrowIfNull(desktop);
 
-        _currentText = text;
+        _currentDesktop = desktop;
+        _notifyIcon.Text = desktop.FormatTooltip();
+        RenderCurrentIcon();
+    }
+
+    private void RenderCurrentIcon()
+    {
         bool isLightTaskbar = TaskbarThemeDetector.IsLightTaskbar();
         Size iconSize = SystemInformation.SmallIconSize;
 
-        Icon nextIcon = TrayIconRenderer.RenderTextIcon(_currentText, isLightTaskbar, iconSize);
+        Icon nextIcon = TrayIconRenderer.RenderTextIcon(_currentDesktop.DisplayNumber, isLightTaskbar, iconSize);
         Icon? previousIcon = _currentIcon;
 
         _currentIcon = nextIcon;
         _notifyIcon.Icon = nextIcon;
 
         previousIcon?.Dispose();
+    }
+
+    private void OnDesktopChanged(object? sender, VirtualDesktopInfo desktop)
+    {
+        PostToUiThread(() => ApplyDesktopInfo(desktop));
     }
 
     private void OnUserPreferenceChanged(object? sender, UserPreferenceChangedEventArgs e)
@@ -61,19 +80,24 @@ internal sealed class TrayApplicationContext : ApplicationContext
             return;
         }
 
+        PostToUiThread(RenderCurrentIcon);
+    }
+
+    private void PostToUiThread(Action action)
+    {
         if (_uiContext is not null)
         {
             _uiContext.Post(_ =>
             {
                 if (!_disposed)
                 {
-                    UpdateDisplayText(_currentText);
+                    action();
                 }
             }, null);
         }
         else if (!_disposed)
         {
-            UpdateDisplayText(_currentText);
+            action();
         }
     }
 
@@ -88,7 +112,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
         try
         {
             string version = GetDisplayVersion();
-            string message = $"Desktop ID\nVersion {version}\n\nDisplays the active desktop ID in the Windows system tray.";
+            string windowsVersion = WindowsVersionInfo.GetDetectedWindowsVersion();
+            string message =
+                $"Desktop ID\n" +
+                $"Version {version}\n" +
+                $"OS: {windowsVersion}\n\n" +
+                $"Displays the active desktop ID in the Windows system tray.";
             MessageBox.Show(
                 message,
                 "About Desktop ID",
@@ -129,6 +158,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         {
             if (disposing)
             {
+                _virtualDesktopMonitor.DesktopChanged -= OnDesktopChanged;
                 SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
                 _notifyIcon.Visible = false;
                 _notifyIcon.Dispose();
