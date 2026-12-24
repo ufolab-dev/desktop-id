@@ -6,25 +6,47 @@ namespace DesktopId;
 internal sealed class TrayApplicationContext : ApplicationContext
 {
     private readonly IVirtualDesktopMonitor _virtualDesktopMonitor;
+    private readonly AppSettingsStore _settingsStore;
     private readonly NotifyIcon _notifyIcon;
     private readonly ContextMenuStrip _contextMenu;
+    private readonly Dictionary<TrayIconStyle, ToolStripMenuItem> _styleMenuItems = new();
     private readonly SynchronizationContext? _uiContext;
+    private AppSettings _settings;
     private Icon? _currentIcon;
     private VirtualDesktopInfo _currentDesktop;
     private bool _isAboutDialogOpen;
     private bool _disposed;
 
-    public TrayApplicationContext(IVirtualDesktopMonitor virtualDesktopMonitor)
+    public TrayApplicationContext(
+        IVirtualDesktopMonitor virtualDesktopMonitor,
+        AppSettingsStore? settingsStore = null)
     {
         ArgumentNullException.ThrowIfNull(virtualDesktopMonitor);
 
         _virtualDesktopMonitor = virtualDesktopMonitor;
+        _settingsStore = settingsStore ?? new AppSettingsStore();
+        _settings = _settingsStore.Load();
         _currentDesktop = virtualDesktopMonitor.Current;
+
+        var iconStyleMenu = new ToolStripMenuItem("Icon Style");
+        foreach (TrayIconStyle style in Enum.GetValues<TrayIconStyle>())
+        {
+            TrayIconStyle capturedStyle = style;
+            var styleItem = new ToolStripMenuItem(style.GetDisplayName())
+            {
+                Checked = style == _settings.IconStyle,
+            };
+            styleItem.Click += (_, _) => OnIconStyleSelected(capturedStyle);
+            _styleMenuItems[style] = styleItem;
+            iconStyleMenu.DropDownItems.Add(styleItem);
+        }
 
         var aboutMenuItem = new ToolStripMenuItem("About...", image: null, OnAboutClick);
         var exitMenuItem = new ToolStripMenuItem("Exit", image: null, OnExitClick);
 
         _contextMenu = new ContextMenuStrip();
+        _contextMenu.Items.Add(iconStyleMenu);
+        _contextMenu.Items.Add(new ToolStripSeparator());
         _contextMenu.Items.Add(aboutMenuItem);
         _contextMenu.Items.Add(exitMenuItem);
 
@@ -59,13 +81,34 @@ internal sealed class TrayApplicationContext : ApplicationContext
         bool isLightTaskbar = TaskbarThemeDetector.IsLightTaskbar();
         Size iconSize = SystemInformation.SmallIconSize;
 
-        Icon nextIcon = TrayIconRenderer.RenderTextIcon(_currentDesktop.DisplayNumber, isLightTaskbar, iconSize);
+        Icon nextIcon = TrayIconRenderer.RenderTextIcon(
+            _currentDesktop.DisplayNumber,
+            isLightTaskbar,
+            iconSize,
+            _settings.IconStyle);
         Icon? previousIcon = _currentIcon;
 
         _currentIcon = nextIcon;
         _notifyIcon.Icon = nextIcon;
 
         previousIcon?.Dispose();
+    }
+
+    private void OnIconStyleSelected(TrayIconStyle style)
+    {
+        if (_settings.IconStyle == style)
+        {
+            return;
+        }
+
+        _settings = _settings with { IconStyle = style };
+        foreach ((TrayIconStyle itemStyle, ToolStripMenuItem item) in _styleMenuItems)
+        {
+            item.Checked = itemStyle == style;
+        }
+
+        RenderCurrentIcon();
+        _settingsStore.Save(_settings);
     }
 
     private void OnDesktopChanged(object? sender, VirtualDesktopInfo desktop)
