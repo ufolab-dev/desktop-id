@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore DesktopId.slnx
+
+      - name: Build
+        run: dotnet build DesktopId.slnx -c Release --no-restore
+
+      - name: Test
+        run: dotnet test DesktopId.slnx -c Release --no-build --verbosity normal
+
+      - name: Verify standalone publish
+        run: dotnet publish src/DesktopId/DesktopId.csproj -p:PublishProfile=PortableWinX64
+
+      - name: Verify framework-dependent publish
+        run: >-
+          dotnet publish src/DesktopId/DesktopId.csproj
+          -c Release
+          -r win-x64
+          --self-contained false
+          -p:PublishSingleFile=true
+          -p:DebugType=none
+          -p:DebugSymbols=false
+          -o publish/win-x64-framework-dependent

@@ -1,0 +1,141 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Resolve version from tag
+        id: meta
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -notmatch '^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$') {
+            throw "Tag '$tag' must match SemVer format like v0.1.0 or v0.1.0-beta.1."
+          }
+
+          $version = $Matches[1]
+          $isPrerelease = if ($version.Contains('-')) { 'true' } else { 'false' }
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "is_prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Test
+        run: dotnet test DesktopId.slnx -c Release --verbosity normal
+
+      - name: Publish standalone (win-x64)
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet publish src/DesktopId/DesktopId.csproj `
+            -p:PublishProfile=PortableWinX64 `
+            "-p:Version=$env:RELEASE_VERSION"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Standalone publish failed with exit code $LASTEXITCODE."
+          }
+
+      - name: Publish framework-dependent (win-x64)
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet publish src/DesktopId/DesktopId.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained false `
+            -p:PublishSingleFile=true `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            "-p:Version=$env:RELEASE_VERSION" `
+            -o publish/win-x64-framework-dependent
+          if ($LASTEXITCODE -ne 0) {
+            throw "Framework-dependent publish failed with exit code $LASTEXITCODE."
+          }
+
+      - name: Stage release assets and checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $assetsDir = 'release-assets'
+          New-Item -ItemType Directory -Path $assetsDir -Force | Out-Null
+
+          $standaloneSrc = 'publish/win-x64/DesktopId.exe'
+          $frameworkDependentSrc = 'publish/win-x64-framework-dependent/DesktopId.exe'
+
+          if (-not (Test-Path -LiteralPath $standaloneSrc)) {
+            throw "Standalone binary not found at $standaloneSrc"
+          }
+          if (-not (Test-Path -LiteralPath $frameworkDependentSrc)) {
+            throw "Framework-dependent binary not found at $frameworkDependentSrc"
+          }
+
+          $standaloneDest = Join-Path $assetsDir 'DesktopId-win-x64-standalone.exe'
+          $frameworkDependentDest = Join-Path $assetsDir 'DesktopId-win-x64.exe'
+
+          Copy-Item -LiteralPath $standaloneSrc -Destination $standaloneDest
+          Copy-Item -LiteralPath $frameworkDependentSrc -Destination $frameworkDependentDest
+
+          $checksumLines = @(
+            $standaloneDest,
+            $frameworkDependentDest
+          ) | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path -Leaf $_)"
+          }
+
+          Set-Content -LiteralPath (Join-Path $assetsDir 'SHA256SUMS.txt') -Value $checksumLines -Encoding ascii
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $notes = @'
+          ### Downloads
+          - **DesktopId-win-x64-standalone.exe** *(Recommended)* — Self-contained single-file executable; no .NET runtime required.
+          - **DesktopId-win-x64.exe** — Lightweight single-file executable; requires the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
+          - **SHA256SUMS.txt** — SHA-256 checksums for verifying downloads.
+          '@
+
+          $ghArgs = @(
+            'release', 'create', $env:RELEASE_TAG,
+            'release-assets/DesktopId-win-x64-standalone.exe',
+            'release-assets/DesktopId-win-x64.exe',
+            'release-assets/SHA256SUMS.txt',
+            '--title', $env:RELEASE_TAG,
+            '--notes', $notes,
+            '--generate-notes'
+          )
+
+          if ($env:IS_PRERELEASE -eq 'true') {
+            $ghArgs += '--prerelease'
+          }
+
+          gh @ghArgs
+          if ($LASTEXITCODE -ne 0) {
+            throw "gh release create failed with exit code $LASTEXITCODE."
+          }
