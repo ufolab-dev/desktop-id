@@ -115,6 +115,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $notes = @'
+          ### Quick Install (PowerShell)
+          ```powershell
+          irm https://raw.githubusercontent.com/ufolab-dev/desktop-id/main/scripts/install.ps1 | iex
+          ```
+
           ### Downloads
           - **DesktopId-win-x64-standalone.exe** *(Recommended)* — Self-contained single-file executable; no .NET runtime required.
           - **DesktopId-win-x64.exe** — Lightweight single-file executable; requires the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).

@@ -12,8 +12,12 @@
     <AssemblyName>DesktopId</AssemblyName>
     <RootNamespace>DesktopId</RootNamespace>
     <Product>Desktop ID</Product>
-    <Version>0.1.0</Version>
+    <Authors>UFO Lab</Authors>
+    <Version>0.0.0-dev</Version>
     <Description>Displays the active desktop ID in the Windows system tray.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/ufolab-dev/desktop-id</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
   </PropertyGroup>
 
   <ItemGroup>
