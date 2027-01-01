@@ -5,9 +5,11 @@
 .DESCRIPTION
     Fetches the requested (or latest) release of Desktop ID from GitHub
     (ufolab-dev/desktop-id), verifies its SHA-256 checksum against
-    SHA256SUMS.txt, and installs DesktopId.exe to %USERPROFILE%\.local\bin.
-    If DesktopId is already running, it is stopped before replacing the binary
-    and restarted afterward.
+    SHA256SUMS.txt, installs DesktopId.exe to %USERPROFILE%\.local\bin, and
+    creates (or updates) a DesktopId.lnk shortcut in the Windows Startup
+    folder (shell:startup) unless -NoStartup is specified. If DesktopId is
+    already running, it is stopped before replacing the binary and restarted
+    afterward.
 
 .PARAMETER Version
     Release tag to install (for example, 'v0.1.0') or 'latest'. Defaults to 'latest'.
@@ -23,6 +25,10 @@
 .PARAMETER Launch
     Start DesktopId after installation even if it was not already running.
 
+.PARAMETER NoStartup
+    Skip creating (or updating) the DesktopId.lnk shortcut in the Windows
+    Startup folder (shell:startup).
+
 .EXAMPLE
     irm https://raw.githubusercontent.com/ufolab-dev/desktop-id/main/scripts/install.ps1 | iex
 
@@ -30,14 +36,15 @@
     & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ufolab-dev/desktop-id/main/scripts/install.ps1))) -FrameworkDependent -Launch
 
 .EXAMPLE
-    .\scripts\install.ps1 -Version v0.1.0 -Launch
+    .\scripts\install.ps1 -Version v0.1.0 -NoStartup -Launch
 #>
 [CmdletBinding()]
 param(
     [string]$Version = 'latest',
     [switch]$FrameworkDependent,
     [string]$InstallDir = (Join-Path (Join-Path $env:USERPROFILE '.local') 'bin'),
-    [switch]$Launch
+    [switch]$Launch,
+    [switch]$NoStartup
 )
 
 & {
@@ -45,7 +52,8 @@ param(
         [string]$Version,
         [switch]$FrameworkDependent,
         [string]$InstallDir,
-        [switch]$Launch
+        [switch]$Launch,
+        [switch]$NoStartup
     )
 
     Set-StrictMode -Version Latest
@@ -109,10 +117,11 @@ param(
         throw "Release $releaseTag does not contain '$checksumsAssetName' for checksum verification."
     }
 
+    $resolvedInstallDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir)
     $tempDir = Join-Path ([IO.Path]::GetTempPath()) ("desktop-id-install-" + [Guid]::NewGuid().ToString('N'))
     $tempExe = Join-Path $tempDir $assetName
     $tempChecksums = Join-Path $tempDir $checksumsAssetName
-    $installPath = Join-Path $InstallDir 'DesktopId.exe'
+    $installPath = Join-Path $resolvedInstallDir 'DesktopId.exe'
 
     New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
 
@@ -168,12 +177,43 @@ param(
             }
         }
 
-        if (-not (Test-Path -LiteralPath $InstallDir)) {
-            New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+        if (-not (Test-Path -LiteralPath $resolvedInstallDir)) {
+            New-Item -ItemType Directory -Path $resolvedInstallDir -Force | Out-Null
         }
 
         Write-Host "Installing DesktopId $releaseTag to $installPath..." -ForegroundColor Cyan
         Copy-Item -LiteralPath $tempExe -Destination $installPath -Force
+
+        $startupShortcutPath = $null
+        if (-not $NoStartup) {
+            $startupDir = [Environment]::GetFolderPath('Startup')
+            if ([string]::IsNullOrWhiteSpace($startupDir)) {
+                throw 'Could not resolve the Windows Startup folder path.'
+            }
+            if (-not (Test-Path -LiteralPath $startupDir)) {
+                New-Item -ItemType Directory -Path $startupDir -Force | Out-Null
+            }
+
+            $startupShortcutPath = Join-Path $startupDir 'DesktopId.lnk'
+            Write-Host "Creating Windows startup shortcut at $startupShortcutPath..." -ForegroundColor Cyan
+
+            $shell = New-Object -ComObject WScript.Shell
+            try {
+                $shortcut = $shell.CreateShortcut($startupShortcutPath)
+                try {
+                    $shortcut.TargetPath = $installPath
+                    $shortcut.WorkingDirectory = $resolvedInstallDir
+                    $shortcut.Description = 'Desktop ID - Virtual desktop indicator'
+                    $shortcut.Save()
+                }
+                finally {
+                    [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut)
+                }
+            }
+            finally {
+                [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
+            }
+        }
 
         if ($wasRunning -or $Launch) {
             Write-Host 'Starting DesktopId...' -ForegroundColor Cyan
@@ -182,6 +222,9 @@ param(
 
         Write-Host ''
         Write-Host "Installed DesktopId $releaseTag to: $installPath" -ForegroundColor Green
+        if (-not $NoStartup) {
+            Write-Host "Startup shortcut created at: $startupShortcutPath"
+        }
         if ($wasRunning) {
             Write-Host 'DesktopId was running before installation and has been restarted.'
         }
@@ -198,4 +241,4 @@ param(
             Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
-} -Version $Version -FrameworkDependent:$FrameworkDependent -InstallDir $InstallDir -Launch:$Launch
+} -Version $Version -FrameworkDependent:$FrameworkDependent -InstallDir $InstallDir -Launch:$Launch -NoStartup:$NoStartup

@@ -30,7 +30,7 @@ Preview of the 7 built-in tray icon styles shown in simulated dark and light Win
 
 ### Quick install / update (PowerShell)
 
-Installs the latest release to `%USERPROFILE%\.local\bin\DesktopId.exe` (verifying its SHA-256 checksum and automatically restarting if it is already running):
+Installs the latest release to `%USERPROFILE%\.local\bin\DesktopId.exe`, verifies its SHA-256 checksum, creates a Windows startup shortcut (`shell:startup`), and automatically restarts Desktop ID if it is already running:
 
 ```powershell
 irm https://raw.githubusercontent.com/ufolab-dev/desktop-id/main/scripts/install.ps1 | iex
@@ -42,7 +42,7 @@ To install the lightweight framework-dependent build or launch immediately after
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ufolab-dev/desktop-id/main/scripts/install.ps1))) -FrameworkDependent -Launch
 ```
 
-You can also pin a specific version (`-Version v0.1.0`) or choose a custom directory (`-InstallDir C:\path\to\dir`). Re-run the command anytime to update to the latest release.
+You can also skip creating the startup shortcut (`-NoStartup`), pin a specific version (`-Version v0.1.0`), or choose a custom directory (`-InstallDir C:\path\to\dir`). Re-run the command anytime to update to the latest release.
 
 ### Manual download
 
@@ -54,6 +54,10 @@ Download a binary from the [Releases](https://github.com/ufolab-dev/desktop-id/r
 > **Note on Windows SmartScreen:** Because release binaries are unsigned, Windows may display a *"Windows protected your PC"* prompt the first time you run it. Click **More info → Run anyway** if you trust the binary (you can verify its hash against `SHA256SUMS.txt` on the release page).
 
 ### Launch at Windows startup
+
+The PowerShell installer automatically creates (or updates) `DesktopId.lnk` in your Windows Startup folder (`shell:startup`) unless `-NoStartup` is passed.
+
+If you installed manually, you can set up the shortcut yourself:
 
 1. Press `Win + R`, type `shell:startup`, and press **Enter**.
 2. Right-click inside the Startup folder → **New → Shortcut**, and point it to `%USERPROFILE%\.local\bin\DesktopId.exe` (or wherever you saved the executable).
