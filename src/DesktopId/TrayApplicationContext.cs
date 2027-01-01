@@ -11,6 +11,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private readonly IVirtualDesktopMonitor _virtualDesktopMonitor;
     private readonly AppSettingsStore _settingsStore;
+    private readonly bool _ownsSettingsStore;
     private readonly NotifyIcon _notifyIcon;
     private readonly ContextMenuStrip _contextMenu;
     private readonly Dictionary<TrayIconStyle, ToolStripMenuItem> _styleMenuItems = new();
@@ -32,6 +33,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         ArgumentNullException.ThrowIfNull(virtualDesktopMonitor);
 
         _virtualDesktopMonitor = virtualDesktopMonitor;
+        _ownsSettingsStore = settingsStore is null;
         _settingsStore = settingsStore ?? new AppSettingsStore();
         _settings = _settingsStore.Load();
         _currentDesktop = virtualDesktopMonitor.Current;
@@ -81,6 +83,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _notifyIcon.Visible = true;
 
         SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+        _settingsStore.SettingsChanged += OnSettingsChanged;
+        _settingsStore.StartWatching();
         _virtualDesktopMonitor.DesktopChanged += OnDesktopChanged;
         _virtualDesktopMonitor.Start();
     }
@@ -214,6 +218,42 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
+    private void OnSettingsChanged(object? sender, AppSettings settings)
+    {
+        PostToUiThread(() => ApplyExternalSettings(settings));
+    }
+
+    internal void ApplyExternalSettings(AppSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+
+        if (settings == _settings)
+        {
+            return;
+        }
+
+        bool styleChanged = settings.IconStyle != _settings.IconStyle;
+        bool highlightDisabled = _settings.HighlightOnSwitch && !settings.HighlightOnSwitch;
+
+        _settings = settings;
+
+        foreach ((TrayIconStyle itemStyle, ToolStripMenuItem item) in _styleMenuItems)
+        {
+            item.Checked = itemStyle == _settings.IconStyle;
+        }
+
+        _highlightMenuItem.Checked = _settings.HighlightOnSwitch;
+
+        if (highlightDisabled)
+        {
+            StopSwitchHighlight();
+        }
+        else if (styleChanged)
+        {
+            RenderCurrentIcon();
+        }
+    }
+
     private void OnDesktopChanged(object? sender, VirtualDesktopInfo desktop)
     {
         PostToUiThread(() => ApplyDesktopInfo(desktop, triggerSwitchHighlight: true));
@@ -305,6 +345,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
             if (disposing)
             {
                 _virtualDesktopMonitor.DesktopChanged -= OnDesktopChanged;
+                _settingsStore.SettingsChanged -= OnSettingsChanged;
+                if (_ownsSettingsStore)
+                {
+                    _settingsStore.Dispose();
+                }
+
                 SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
                 _highlightTimer.Stop();
                 _highlightTimer.Tick -= OnHighlightTimerTick;

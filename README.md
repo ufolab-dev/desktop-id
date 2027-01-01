@@ -61,7 +61,7 @@ Download a binary from the [Releases](https://github.com/ufolab-dev/desktop-id/r
 
 ## Configuration
 
-Settings are saved automatically as JSON at:
+Settings are saved automatically as JSON (and reloaded live when edited) at:
 
 ```text
 %USERPROFILE%\.config\desktop-id\settings.json

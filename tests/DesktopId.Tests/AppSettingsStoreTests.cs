@@ -180,6 +180,114 @@ public sealed class AppSettingsStoreTests : IDisposable
         Assert.Equal(AppSettings.DefaultIconStyle, loaded.IconStyle);
     }
 
+    [Fact]
+    public async Task StartWatching_ExternalEditAndAtomicRename_RaisesSettingsChanged()
+    {
+        string path = Path.Combine(_tempDir, "watched", "settings.json");
+        using var store = new AppSettingsStore(path, watchDebounceMs: 25);
+
+        AppSettings initial = store.Load();
+        Assert.Equal(AppSettings.DefaultIconStyle, initial.IconStyle);
+
+        var firstChange = new TaskCompletionSource<AppSettings>(TaskCreationOptions.RunContinuationsAsynchronously);
+        EventHandler<AppSettings> handler1 = (_, updated) => firstChange.TrySetResult(updated);
+        store.SettingsChanged += handler1;
+        store.StartWatching();
+
+        // 1. Direct in-place creation/write when directory did not exist initially
+        await File.WriteAllTextAsync(
+            path,
+            """{ "iconStyle": "Monitor", "highlightOnSwitch": true, "highlightDurationMs": 1250 }""");
+
+        AppSettings afterDirectWrite = await firstChange.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        store.SettingsChanged -= handler1;
+
+        Assert.Equal(TrayIconStyle.Monitor, afterDirectWrite.IconStyle);
+        Assert.True(afterDirectWrite.HighlightOnSwitch);
+        Assert.Equal(1250, afterDirectWrite.HighlightDurationMs);
+
+        // 2. Atomic temp-file move (simulating VS Code / Vim atomic save)
+        var secondChange = new TaskCompletionSource<AppSettings>(TaskCreationOptions.RunContinuationsAsynchronously);
+        EventHandler<AppSettings> handler2 = (_, updated) => secondChange.TrySetResult(updated);
+        store.SettingsChanged += handler2;
+
+        string tempFile = $"{path}.editor.tmp";
+        await File.WriteAllTextAsync(
+            tempFile,
+            """{ "iconStyle": "Laptop", "highlightOnSwitch": false, "highlightDurationMs": 300 }""");
+        File.Move(tempFile, path, overwrite: true);
+
+        AppSettings afterAtomicMove = await secondChange.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        store.SettingsChanged -= handler2;
+
+        Assert.Equal(TrayIconStyle.Laptop, afterAtomicMove.IconStyle);
+        Assert.False(afterAtomicMove.HighlightOnSwitch);
+        Assert.Equal(300, afterAtomicMove.HighlightDurationMs);
+    }
+
+    [Fact]
+    public async Task StartWatching_DeletingFile_RevertsToDefaults()
+    {
+        string path = Path.Combine(_tempDir, "delete-watch", "settings.json");
+        using var store = new AppSettingsStore(path, watchDebounceMs: 25);
+        store.Save(new AppSettings(TrayIconStyle.Carousel, HighlightOnSwitch: false, HighlightDurationMs: 900));
+
+        var deletedChange = new TaskCompletionSource<AppSettings>(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.SettingsChanged += (_, updated) => deletedChange.TrySetResult(updated);
+        store.StartWatching();
+
+        File.Delete(path);
+
+        AppSettings reverted = await deletedChange.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(new AppSettings(), reverted);
+    }
+
+    [Fact]
+    public async Task StartWatching_OwnSaveAndTransientInvalidJson_DoNotEmitSpuriousEvents()
+    {
+        string path = Path.Combine(_tempDir, "ignore-self", "settings.json");
+        using var store = new AppSettingsStore(path, watchDebounceMs: 25);
+        store.Load();
+
+        var received = new List<AppSettings>();
+        var validExternalEdit = new TaskCompletionSource<AppSettings>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        store.SettingsChanged += (_, updated) =>
+        {
+            lock (received)
+            {
+                received.Add(updated);
+            }
+
+            if (updated.IconStyle == TrayIconStyle.RoundedBadge)
+            {
+                validExternalEdit.TrySetResult(updated);
+            }
+        };
+
+        store.StartWatching();
+
+        // Own Save() should not fire SettingsChanged
+        store.Save(new AppSettings(TrayIconStyle.StackedDesktops, HighlightOnSwitch: true, HighlightDurationMs: 600));
+        await Task.Delay(120);
+
+        // Transient malformed JSON (e.g., mid-typing with editor auto-save) should be ignored
+        await File.WriteAllTextAsync(path, """{ "iconStyle": """);
+        await Task.Delay(120);
+
+        lock (received)
+        {
+            Assert.Empty(received);
+        }
+
+        // Subsequent valid external save should fire cleanly
+        await File.WriteAllTextAsync(path, """{ "iconStyle": "RoundedBadge", "highlightDurationMs": 800 }""");
+        AppSettings finalSettings = await validExternalEdit.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        Assert.Equal(TrayIconStyle.RoundedBadge, finalSettings.IconStyle);
+        Assert.Equal(800, finalSettings.HighlightDurationMs);
+    }
+
     public static IEnumerable<object[]> AllIconStyles()
     {
         foreach (TrayIconStyle style in Enum.GetValues<TrayIconStyle>())
