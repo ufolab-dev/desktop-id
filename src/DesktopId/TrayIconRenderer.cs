@@ -10,12 +10,14 @@ internal static partial class TrayIconRenderer
     private static readonly Color LightTaskbarTextColor = Color.FromArgb(255, 24, 24, 24);
     private static readonly Color DarkTaskbarTextColor = Color.White;
     private const int SecondaryLayerAlpha = 190;
+    private const int MaxAfterglowAlpha = 72;
 
     public static Icon RenderTextIcon(
         string text,
         bool isLightTaskbar,
         Size iconSize,
-        TrayIconStyle style = AppSettings.DefaultIconStyle)
+        TrayIconStyle style = AppSettings.DefaultIconStyle,
+        float highlightLevel = 0f)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
 
@@ -29,7 +31,12 @@ internal static partial class TrayIconRenderer
             throw new ArgumentOutOfRangeException(nameof(style), style, "Unsupported tray icon style.");
         }
 
-        using var bitmap = RenderBitmap(text, isLightTaskbar, iconSize, style);
+        if (float.IsNaN(highlightLevel) || highlightLevel < 0f || highlightLevel > 1f)
+        {
+            throw new ArgumentOutOfRangeException(nameof(highlightLevel), highlightLevel, "Highlight level must be between 0.0 and 1.0.");
+        }
+
+        using var bitmap = RenderBitmap(text, isLightTaskbar, iconSize, style, highlightLevel);
         return CreateIconFromBitmap(bitmap);
     }
 
@@ -37,8 +44,14 @@ internal static partial class TrayIconRenderer
         string text,
         bool isLightTaskbar,
         Size iconSize,
-        TrayIconStyle style = AppSettings.DefaultIconStyle)
+        TrayIconStyle style = AppSettings.DefaultIconStyle,
+        float highlightLevel = 0f)
     {
+        if (float.IsNaN(highlightLevel) || highlightLevel < 0f || highlightLevel > 1f)
+        {
+            throw new ArgumentOutOfRangeException(nameof(highlightLevel), highlightLevel, "Highlight level must be between 0.0 and 1.0.");
+        }
+
         var bitmap = new Bitmap(iconSize.Width, iconSize.Height, PixelFormat.Format32bppArgb);
         using Graphics graphics = Graphics.FromImage(bitmap);
         graphics.Clear(Color.Transparent);
@@ -52,9 +65,120 @@ internal static partial class TrayIconRenderer
 
         RectangleF innerArea = DrawFrame(graphics, iconSize, style, foreground, secondaryForeground);
         bool isFramed = style != TrayIconStyle.PlainNumber;
+
+        if (highlightLevel >= 1f)
+        {
+            DrawInvertedScreenBadge(bitmap, text, foreground, innerArea, iconSize, style, isFramed);
+            return bitmap;
+        }
+
+        if (highlightLevel > 0f)
+        {
+            int afterglowAlpha = Math.Clamp((int)MathF.Round(MaxAfterglowAlpha * highlightLevel), 0, 255);
+            if (afterglowAlpha > 0)
+            {
+                using GraphicsPath fillPath = CreateScreenFillPath(iconSize, style, innerArea);
+                using var glowBrush = new SolidBrush(Color.FromArgb(afterglowAlpha, foreground.R, foreground.G, foreground.B));
+                graphics.FillPath(glowBrush, fillPath);
+            }
+        }
+
         DrawCenteredDigit(graphics, text, foreground, innerArea, iconSize, isFramed);
 
         return bitmap;
+    }
+
+    private static unsafe void DrawInvertedScreenBadge(
+        Bitmap targetBitmap,
+        string text,
+        Color foreground,
+        RectangleF innerArea,
+        Size iconSize,
+        TrayIconStyle style,
+        bool isFramed)
+    {
+        int w = iconSize.Width;
+        int h = iconSize.Height;
+
+        using var fillBitmap = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+        using (Graphics fillGraphics = Graphics.FromImage(fillBitmap))
+        using (GraphicsPath fillPath = CreateScreenFillPath(iconSize, style, innerArea))
+        using (var fillBrush = new SolidBrush(foreground))
+        {
+            fillGraphics.Clear(Color.Transparent);
+            fillGraphics.SmoothingMode = SmoothingMode.AntiAlias;
+            fillGraphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            fillGraphics.FillPath(fillBrush, fillPath);
+        }
+
+        using var glyphMask = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+        using (Graphics maskGraphics = Graphics.FromImage(glyphMask))
+        {
+            maskGraphics.Clear(Color.Transparent);
+            maskGraphics.SmoothingMode = SmoothingMode.AntiAlias;
+            maskGraphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            maskGraphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            maskGraphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            DrawCenteredDigit(maskGraphics, text, Color.White, innerArea, iconSize, isFramed);
+        }
+
+        var rect = new Rectangle(0, 0, w, h);
+        BitmapData dstData = targetBitmap.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+        BitmapData fillData = fillBitmap.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        BitmapData maskData = glyphMask.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            uint rgb = ((uint)foreground.R << 16) | ((uint)foreground.G << 8) | foreground.B;
+            for (int y = 0; y < h; y++)
+            {
+                uint* dstRow = (uint*)((byte*)dstData.Scan0 + y * dstData.Stride);
+                uint* fillRow = (uint*)((byte*)fillData.Scan0 + y * fillData.Stride);
+                uint* maskRow = (uint*)((byte*)maskData.Scan0 + y * maskData.Stride);
+                for (int x = 0; x < w; x++)
+                {
+                    int fA = (int)(fillRow[x] >> 24);
+                    if (fA <= 0)
+                    {
+                        continue;
+                    }
+
+                    int dA = (int)(dstRow[x] >> 24);
+                    int mA = (int)(maskRow[x] >> 24);
+                    int combinedA = Math.Min(255, dA + fA);
+                    int finalA = (combinedA * (255 - mA) + 127) / 255;
+
+                    dstRow[x] = finalA <= 0 ? 0u : ((uint)finalA << 24) | rgb;
+                }
+            }
+        }
+        finally
+        {
+            glyphMask.UnlockBits(maskData);
+            fillBitmap.UnlockBits(fillData);
+            targetBitmap.UnlockBits(dstData);
+        }
+    }
+
+    private static GraphicsPath CreateScreenFillPath(Size iconSize, TrayIconStyle style, RectangleF innerArea)
+    {
+        float s = Math.Min(iconSize.Width, iconSize.Height);
+        if (style == TrayIconStyle.PlainNumber)
+        {
+            var badgeRect = new RectangleF(0.5f, 0.5f, Math.Max(1f, iconSize.Width - 1f), Math.Max(1f, iconSize.Height - 1f));
+            return CreateRoundedRectPath(badgeRect, MathF.Max(3f, s * 0.22f));
+        }
+
+        if (style == TrayIconStyle.RoundedBadge)
+        {
+            int bezel = Math.Max(1, (int)MathF.Round(s * 0.09f));
+            float radius = MathF.Max(3f, s * 0.22f);
+            float innerRadius = MathF.Max(1f, radius - bezel);
+            return CreateRoundedRectPath(innerArea, innerRadius);
+        }
+
+        var path = new GraphicsPath();
+        path.AddRectangle(innerArea);
+        return path;
     }
 
     private static RectangleF DrawFrame(

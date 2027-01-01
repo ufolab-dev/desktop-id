@@ -37,18 +37,22 @@ internal sealed class AppSettingsStore
 
             string json = File.ReadAllText(SettingsPath);
             SettingsDocument? doc = JsonSerializer.Deserialize<SettingsDocument>(json, SerializerOptions);
-            if (doc is null || string.IsNullOrWhiteSpace(doc.IconStyle))
+            if (doc is null)
             {
                 return new AppSettings();
             }
 
-            if (Enum.TryParse(doc.IconStyle.Trim(), ignoreCase: true, out TrayIconStyle parsed)
+            TrayIconStyle style = AppSettings.DefaultIconStyle;
+            if (!string.IsNullOrWhiteSpace(doc.IconStyle)
+                && Enum.TryParse(doc.IconStyle.Trim(), ignoreCase: true, out TrayIconStyle parsed)
                 && Enum.IsDefined(parsed))
             {
-                return new AppSettings(parsed);
+                style = parsed;
             }
 
-            return new AppSettings();
+            bool highlightOnSwitch = doc.HighlightOnSwitch ?? AppSettings.DefaultHighlightOnSwitch;
+            int highlightDurationMs = AppSettings.NormalizeHighlightDurationMs(doc.HighlightDurationMs);
+            return new AppSettings(style, highlightOnSwitch, highlightDurationMs);
         }
         catch
         {
@@ -69,7 +73,10 @@ internal sealed class AppSettingsStore
                 Directory.CreateDirectory(directory);
             }
 
-            var doc = new SettingsDocument(settings.IconStyle.ToString());
+            var doc = new SettingsDocument(
+                settings.IconStyle.ToString(),
+                settings.HighlightOnSwitch,
+                AppSettings.NormalizeHighlightDurationMs(settings.HighlightDurationMs));
             string json = JsonSerializer.Serialize(doc, SerializerOptions);
 
             tempPath = $"{SettingsPath}.{Guid.NewGuid():N}.tmp";
@@ -97,5 +104,8 @@ internal sealed class AppSettingsStore
         }
     }
 
-    private sealed record SettingsDocument(string? IconStyle);
+    private sealed record SettingsDocument(
+        string? IconStyle,
+        bool? HighlightOnSwitch = null,
+        int? HighlightDurationMs = null);
 }

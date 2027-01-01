@@ -17,6 +17,7 @@ Preview of the 7 built-in tray icon styles shown in simulated dark and light Win
 - Tracks the active Windows virtual desktop in real time via the Windows registry (with automatic polling fallback).
 - Adapts automatically to light and dark Windows taskbar themes.
 - 7 selectable tray icon styles via the system tray right-click menu.
+- Briefly highlights the tray icon with an inverted badge when switching virtual desktops (toggleable from the tray menu).
 - Persists preferences in `%USERPROFILE%\.config\desktop-id\settings.json`.
 - Single-instance guard prevents duplicate tray icons.
 
@@ -66,8 +67,10 @@ Settings are saved automatically as JSON at:
 %USERPROFILE%\.config\desktop-id\settings.json
 ```
 
-Currently stored setting:
+Stored settings:
 - `iconStyle`: selected tray icon style (`DesktopTaskbar`, `StackedDesktops`, `Monitor`, `RoundedBadge`, `Carousel`, `Laptop`, `PlainNumber`).
+- `highlightOnSwitch`: briefly inverts the tray icon when switching virtual desktops (`true` by default).
+- `highlightDurationMs`: duration in milliseconds to hold the inverted switch highlight (`500` by default; clamped to `50`–`10000`).
 
 ## Building from Source
 
