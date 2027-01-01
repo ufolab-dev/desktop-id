@@ -201,6 +201,64 @@ public sealed class TrayIconRendererTests
         Assert.Throws<ArgumentOutOfRangeException>(() => TrayIconRenderer.RenderTextIcon("1", false, new Size(0, 16)));
         Assert.Throws<ArgumentOutOfRangeException>(() => TrayIconRenderer.RenderTextIcon("1", false, new Size(16, -1)));
         Assert.Throws<ArgumentOutOfRangeException>(() => TrayIconRenderer.RenderTextIcon("1", false, new Size(16, 16), (TrayIconStyle)999));
+        Assert.Throws<ArgumentOutOfRangeException>(() => TrayIconRenderer.RenderTextIcon("1", false, new Size(16, 16), TrayIconStyle.DesktopTaskbar, -0.01f));
+        Assert.Throws<ArgumentOutOfRangeException>(() => TrayIconRenderer.RenderTextIcon("1", false, new Size(16, 16), TrayIconStyle.DesktopTaskbar, 1.01f));
+        Assert.Throws<ArgumentOutOfRangeException>(() => TrayIconRenderer.RenderTextIcon("1", false, new Size(16, 16), TrayIconStyle.DesktopTaskbar, float.NaN));
+    }
+
+    [Theory]
+    [MemberData(nameof(AllStyles))]
+    public void RenderBitmap_InvertedHighlight_FillsScreenAndKnocksOutDigit(TrayIconStyle style)
+    {
+        var size = new Size(20, 20);
+        foreach (bool isLightTaskbar in new[] { false, true })
+        {
+            using Bitmap resting = TrayIconRenderer.RenderBitmap("2", isLightTaskbar, size, style, highlightLevel: 0f);
+            using Bitmap inverted = TrayIconRenderer.RenderBitmap("2", isLightTaskbar, size, style, highlightLevel: 1f);
+            using Bitmap invertedOtherDigit = TrayIconRenderer.RenderBitmap("3", isLightTaskbar, size, style, highlightLevel: 1f);
+
+            long restingAlpha = SumTotalAlpha(resting);
+            long invertedAlpha = SumTotalAlpha(inverted);
+
+            Assert.True(
+                invertedAlpha > restingAlpha,
+                $"Expected inverted highlight to increase filled screen alpha for {style} (light={isLightTaskbar}): resting={restingAlpha}, inverted={invertedAlpha}.");
+            Assert.True(
+                CountDifferingPixels(inverted, invertedOtherDigit) > 0,
+                $"Expected knocked-out digits '2' and '3' to produce distinct inverted bitmaps for {style}.");
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(AllStyles))]
+    public void RenderBitmap_AfterglowHighlight_SettlesMonotonicallyBackToResting(TrayIconStyle style)
+    {
+        var size = new Size(20, 20);
+        using Bitmap step1 = TrayIconRenderer.RenderBitmap("2", isLightTaskbar: false, size, style, highlightLevel: 0.75f);
+        using Bitmap step2 = TrayIconRenderer.RenderBitmap("2", isLightTaskbar: false, size, style, highlightLevel: 0.42f);
+        using Bitmap step3 = TrayIconRenderer.RenderBitmap("2", isLightTaskbar: false, size, style, highlightLevel: 0.16f);
+        using Bitmap resting = TrayIconRenderer.RenderBitmap("2", isLightTaskbar: false, size, style, highlightLevel: 0f);
+
+        long a1 = SumTotalAlpha(step1);
+        long a2 = SumTotalAlpha(step2);
+        long a3 = SumTotalAlpha(step3);
+        long a0 = SumTotalAlpha(resting);
+
+        Assert.True(a1 > a2 && a2 > a3 && a3 > a0, $"Expected monotonic afterglow fade for {style}: {a1} > {a2} > {a3} > {a0}.");
+    }
+
+    private static long SumTotalAlpha(Bitmap bitmap)
+    {
+        long total = 0;
+        for (int y = 0; y < bitmap.Height; y++)
+        {
+            for (int x = 0; x < bitmap.Width; x++)
+            {
+                total += bitmap.GetPixel(x, y).A;
+            }
+        }
+
+        return total;
     }
 
     [Fact]
